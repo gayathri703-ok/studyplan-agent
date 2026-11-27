@@ -65,6 +65,8 @@ class StudySession(BaseModel):
     topic: Name
     kind: Literal["study", "revision"] = "study"
     hours: float = Field(gt=0, le=16)
+    # Break taken after this session. Not counted as study hours.
+    break_after_minutes: int = Field(default=0, ge=0, le=60)
 
 
 class Schedule(BaseModel):
@@ -76,3 +78,35 @@ class ValidationResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
     scheduled_hours: float
     available_hours: float
+
+
+class PrioritizedTopic(BaseModel):
+    topic: Topic
+    score: float
+    rank: int
+
+
+class PriorityResult(BaseModel):
+    ranked: list[PrioritizedTopic]
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class TopicCoverage(BaseModel):
+    subject: str
+    topic: str
+    required_hours: float
+    planned_hours: float
+    status: Literal["full", "partial", "dropped"]
+
+
+class PlanResult(BaseModel):
+    status: Literal["ok", "insufficient_time"]
+    schedule: Schedule
+    required_hours: float
+    available_hours: float
+    extra_hours_needed: float
+    high_priority_topics: list[str]
+    coverage: list[TopicCoverage]
+    warnings: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    validation: ValidationResult
