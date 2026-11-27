@@ -7,6 +7,16 @@ import os
 from .agent import LLMResponse, ToolCall
 
 
+def _extra_content(tool_call) -> dict | None:
+    """Gemini 3 puts a thought signature in tool_call.extra_content. It must be sent back unchanged."""
+    extra = getattr(tool_call, "extra_content", None)
+    if extra is None and getattr(tool_call, "model_extra", None):
+        extra = tool_call.model_extra.get("extra_content")
+    if extra is not None and hasattr(extra, "model_dump"):
+        extra = extra.model_dump()
+    return extra if isinstance(extra, dict) and extra else None
+
+
 class OpenAICompatibleClient:
     def __init__(self, client, model: str, temperature: float = 0.0):
         self.client = client
@@ -25,13 +35,20 @@ class OpenAICompatibleClient:
         return cls(OpenAI(api_key=key, base_url=os.getenv("LLM_BASE_URL") or None), model)
 
     def chat(self, messages: list[dict], tools: list[dict]) -> LLMResponse:
-        resp = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=[{"type": "function", "function": t} for t in tools],
-            tool_choice="auto",
-            temperature=self.temperature,
-        )
+        try:
+            resp = self.client.chat.completions.create(
+                model=self.model,
+                messages=messages,
+                tools=[{"type": "function", "function": t} for t in tools],
+                tool_choice="auto",
+                temperature=self.temperature,
+            )
+        except Exception as e:
+            # Some providers return an error body the SDK does not print. Show it.
+            body = getattr(getattr(e, "response", None), "text", None)
+            if body:
+                raise RuntimeError(f"{type(e).__name__}: {body[:1000]}") from e
+            raise
         msg = resp.choices[0].message
         calls = []
         for tc in msg.tool_calls or []:
@@ -40,5 +57,5 @@ class OpenAICompatibleClient:
                 args = json.loads(raw) if raw else {}
             except json.JSONDecodeError:
                 args = raw  # the agent reports this to the model as invalid input
-            calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args))
+            calls.append(ToolCall(id=tc.id, name=tc.function.name, arguments=args, extra=_extra_content(tc)))
         return LLMResponse(text=msg.content, tool_calls=calls)

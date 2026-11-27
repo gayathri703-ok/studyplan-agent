@@ -20,6 +20,8 @@ class ToolCall:
     id: str
     name: str
     arguments: Any  # dict normally; the raw string if the model sent malformed JSON
+    # Provider-specific data that must be sent back unchanged (e.g. Gemini's thought signature).
+    extra: dict | None = None
 
 
 @dataclass
@@ -61,21 +63,20 @@ Rules:
 
 
 def _assistant_message(resp: LLMResponse) -> dict:
-    return {
-        "role": "assistant",
-        "content": resp.text,
-        "tool_calls": [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {
-                    "name": tc.name,
-                    "arguments": tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments),
-                },
-            }
-            for tc in resp.tool_calls
-        ],
-    }
+    tool_calls = []
+    for tc in resp.tool_calls:
+        entry = {
+            "id": tc.id,
+            "type": "function",
+            "function": {
+                "name": tc.name,
+                "arguments": tc.arguments if isinstance(tc.arguments, str) else json.dumps(tc.arguments),
+            },
+        }
+        if tc.extra:
+            entry["extra_content"] = tc.extra  # echoed back exactly as received
+        tool_calls.append(entry)
+    return {"role": "assistant", "content": resp.text, "tool_calls": tool_calls}
 
 
 def run_agent(

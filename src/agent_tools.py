@@ -90,13 +90,54 @@ def _inline_refs(schema: dict) -> dict:
     return walk(schema)
 
 
+_UNSUPPORTED_KEYS = {
+    "$defs", "exclusiveMinimum", "exclusiveMaximum", "default",
+    "minLength", "maxLength", "additionalProperties",
+}
+
+
+def _clean(node):
+    """Reduce a pydantic JSON schema to the portable subset that providers like Gemini accept.
+
+    Validation still happens in pydantic when the tool is executed, so dropping
+    constraint keywords here only loses hints, not safety.
+    """
+    if isinstance(node, list):
+        return [_clean(x) for x in node]
+    if not isinstance(node, dict):
+        return node
+
+    out = {}
+    for k, v in node.items():
+        if k in _UNSUPPORTED_KEYS or (k == "title" and isinstance(v, str)):
+            continue
+        if k == "properties" and isinstance(v, dict):  # keys here are field names, not keywords
+            out[k] = {name: _clean(sub) for name, sub in v.items()}
+        else:
+            out[k] = _clean(v)
+
+    # Optional[X] is emitted as anyOf [X, null]. Use plain X instead.
+    any_of = out.get("anyOf")
+    if isinstance(any_of, list) and len(any_of) == 2:
+        non_null = [x for x in any_of if x.get("type") != "null"]
+        if len(non_null) == 1:
+            out.pop("anyOf")
+            out = {**out, **non_null[0]}
+
+    # format: date is not accepted everywhere. Say it in the description instead.
+    if out.get("format") == "date":
+        out.pop("format")
+        out["description"] = (out.get("description", "") + " Date in YYYY-MM-DD format.").strip()
+    return out
+
+
 def tool_specs() -> list[dict]:
     """Provider-neutral tool definitions: name, description, JSON-schema parameters."""
     return [
         {
             "name": t.name,
             "description": t.description,
-            "parameters": _inline_refs(t.input_model.model_json_schema()),
+            "parameters": _clean(_inline_refs(t.input_model.model_json_schema())),
         }
         for t in TOOLS.values()
     ]
