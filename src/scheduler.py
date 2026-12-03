@@ -18,6 +18,7 @@ from .schemas import (
 from .tools import EPS, calculate_available_hours, validate_schedule
 
 MIN_PARTIAL_HOURS = 0.25  # a partial topic smaller than this is dropped instead
+MIN_SLIVER_HOURS = 0.01  # amounts below this (36 seconds) are rounding dust
 
 
 def _label(subject: str, topic: str) -> str:
@@ -117,19 +118,22 @@ def generate_schedule(exam: ExamInput) -> PlanResult:
     leftover = 0.0
     for topic, kind, hours in study_blocks + revision_blocks:
         rem = hours
-        while rem > EPS:
+        while rem >= MIN_SLIVER_HOURS:  # anything smaller is rounding dust, not a session
             if day_idx >= len(days):
                 leftover += rem
                 break
-            chunk = round(min(rem, session_h, cap), 2)
-            if chunk < 0.01:
+            chunk = round(min(rem, session_h, cap), 4)
+            if chunk < MIN_SLIVER_HOURS:  # day is effectively full
                 day_idx += 1
                 cap = exam.hours_per_day
                 continue
+            # Absorb a tiny sliver of the day into this session instead of leaving a useless crumb.
+            if rem > chunk and round(cap - chunk, 4) < MIN_SLIVER_HOURS:
+                chunk = round(min(rem, cap), 4)
             raw.append(dict(date=days[day_idx], subject=topic.subject, topic=topic.name, kind=kind, hours=chunk))
             rem = round(rem - chunk, 4)
             cap = round(cap - chunk, 4)
-            if cap < 0.01:
+            if cap < MIN_SLIVER_HOURS:
                 day_idx += 1
                 cap = exam.hours_per_day
 
@@ -173,7 +177,7 @@ def generate_schedule(exam: ExamInput) -> PlanResult:
             warnings.append("Only partly covered: " + ", ".join(_label(c.subject, c.topic) for c in partial))
         if dropped:
             warnings.append("Not covered (lowest priority): " + ", ".join(_label(c.subject, c.topic) for c in dropped))
-    if leftover > EPS:
+    if leftover >= MIN_SLIVER_HOURS:
         warnings.append(f"Internal warning: {leftover:g}h could not be placed.")
 
     high_priority = [_label(p.topic.subject, p.topic.name) for p in prio.ranked[: min(3, len(prio.ranked))]]
